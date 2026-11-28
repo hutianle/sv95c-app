@@ -224,3 +224,35 @@ def test_9_6_zero_stride_handling():
     assert len(result.per_stride_df) == 0
     assert len(result.possible_causes) > 0
     assert "sampling rate" in result.possible_causes[0].lower()
+
+
+def test_9_7_sensor_logger_calibrated_format_support():
+    """Verify dual-format support for Sensor Logger / Calibrated combined IMU CSV files."""
+    n_rows = 200
+    t = np.arange(n_rows, dtype=float) * 0.01  # 100 Hz
+    calibrated_df = pd.DataFrame({
+        "time": (1700000000 + t) * 1e9,
+        "seconds_elapsed": t,
+        "acc_x": np.sin(t) * 5.0,
+        "acc_y": np.cos(t) * 3.0,
+        "acc_z": np.ones(n_rows) * 9.81,
+        "gyr_x": np.sin(t) * 50.0,
+        "gyr_y": np.cos(t) * 80.0,
+        "gyr_z": np.sin(t) * 120.0,
+    })
+
+    is_valid, missing = validate_sensorlog_columns(calibrated_df)
+    assert is_valid is True
+    assert len(missing) == 0
+
+    summary = compute_validation_summary(calibrated_df)
+    assert summary["row_count"] == 200
+    assert np.isclose(summary["detected_rate_hz"], 100.0, atol=0.1)
+    assert summary["format"] == "sensor_logger"
+
+    gait_df, rate, meta = parse_sensorlog_to_gaitmap(calibrated_df)
+    assert len(gait_df) == 200
+    assert np.isclose(rate, 100.0, atol=0.1)
+    assert isinstance(gait_df.columns, pd.MultiIndex)
+    assert ("left_sensor", "acc_x") in gait_df.columns
+    assert ("left_sensor", "gyr_z") in gait_df.columns

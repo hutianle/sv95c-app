@@ -95,7 +95,8 @@ def run_pipeline(
     segmenter_type: str = "BarthDtw",
     trajectory_method_type: str = "RtsKalman",
     sensor_side: str = "left",
-    method_name: str = "Method A"
+    method_name: str = "Method A",
+    dtw_max_cost: float = 4.0
 ) -> PipelineResult:
     """Execute gaitmap gait-analysis pipeline on IMU data.
 
@@ -113,6 +114,8 @@ def run_pipeline(
         'left' or 'right' side for single-sensor data.
     method_name : str, default 'Method A'
         Label for reporting.
+    dtw_max_cost : float, default 4.0
+        Maximum cost threshold for DTW template matching.
 
     Returns
     -------
@@ -124,9 +127,9 @@ def run_pipeline(
 
     # 2. Stride segmentation
     if segmenter_type == "ConstrainedBarthDtw":
-        segmenter = ConstrainedBarthDtw()
+        segmenter = ConstrainedBarthDtw(max_cost=dtw_max_cost)
     else:
-        segmenter = BarthDtw()
+        segmenter = BarthDtw(max_cost=dtw_max_cost)
 
     seg_result = segmenter.segment(data=fbf_data, sampling_rate_hz=sampling_rate_hz)
     stride_list = seg_result.stride_list_
@@ -144,6 +147,7 @@ def run_pipeline(
         possible_causes = [
             "Wrong sampling rate: verify that the actual recording rate matches the sampling rate passed to the pipeline.",
             "Wrong sensor orientation / axis mapping: if the watch axes are swapped or inverted, DTW templates will not match. Try adjusting the axis mapping in the sidebar.",
+            "DTW template sensitivity: sensor on the ankle/shank produces smaller angular velocities than on the foot; try increasing the DTW Sensitivity (Max Cost) threshold in the sidebar.",
             "Resampling damage: linear interpolation can flatten peaks; ensure polyphase resampling was used.",
             "Stationary or non-walking interval: the selected recording window might contain sitting, standing, or non-gait movements."
         ]
@@ -360,7 +364,7 @@ def run_pipeline(
     )
 
 
-def run_method_a(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left") -> PipelineResult:
+def run_method_a(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left", dtw_max_cost: float = 4.0) -> PipelineResult:
     """Run Method A: BarthDtw + Rampp + RtsKalman (main chain)."""
     return run_pipeline(
         data=data,
@@ -368,11 +372,12 @@ def run_method_a(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str =
         segmenter_type="BarthDtw",
         trajectory_method_type="RtsKalman",
         sensor_side=sensor_side,
-        method_name="Method A (BarthDtw + RtsKalman)"
+        method_name="Method A (BarthDtw + RtsKalman)",
+        dtw_max_cost=dtw_max_cost
     )
 
 
-def run_method_b(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left") -> PipelineResult:
+def run_method_b(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left", dtw_max_cost: float = 4.0) -> PipelineResult:
     """Run Method B: ConstrainedBarthDtw + Rampp + RtsKalman."""
     return run_pipeline(
         data=data,
@@ -380,11 +385,12 @@ def run_method_b(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str =
         segmenter_type="ConstrainedBarthDtw",
         trajectory_method_type="RtsKalman",
         sensor_side=sensor_side,
-        method_name="Method B (ConstrainedBarthDtw + RtsKalman)"
+        method_name="Method B (ConstrainedBarthDtw + RtsKalman)",
+        dtw_max_cost=dtw_max_cost
     )
 
 
-def run_method_c(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left") -> PipelineResult:
+def run_method_c(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left", dtw_max_cost: float = 4.0) -> PipelineResult:
     """Run Method C: BarthDtw + Rampp + default StrideLevelTrajectory (no Kalman/ZUPT)."""
     return run_pipeline(
         data=data,
@@ -392,11 +398,12 @@ def run_method_c(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str =
         segmenter_type="BarthDtw",
         trajectory_method_type="ForwardBackwardIntegration",
         sensor_side=sensor_side,
-        method_name="Method C (BarthDtw + ForwardBackwardIntegration)"
+        method_name="Method C (BarthDtw + ForwardBackwardIntegration)",
+        dtw_max_cost=dtw_max_cost
     )
 
 
-def run_method_d(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left") -> PipelineResult:
+def run_method_d(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str = "left", dtw_max_cost: float = 4.0) -> PipelineResult:
     """Run Method D: main chain on data polyphase-resampled to 100 Hz."""
     resampled_data, new_rate = resample_imu_dataframe(data, orig_rate=sampling_rate_hz, target_rate=100.0)
     return run_pipeline(
@@ -405,5 +412,6 @@ def run_method_d(data: pd.DataFrame, sampling_rate_hz: float, sensor_side: str =
         segmenter_type="BarthDtw",
         trajectory_method_type="RtsKalman",
         sensor_side=sensor_side,
-        method_name="Method D (Main chain @ 100 Hz polyphase)"
+        method_name="Method D (Main chain @ 100 Hz polyphase)",
+        dtw_max_cost=dtw_max_cost
     )

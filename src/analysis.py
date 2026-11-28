@@ -63,7 +63,8 @@ def format_summary_json(
 def compare_all_methods(
     data: pd.DataFrame,
     sampling_rate_hz: float,
-    sensor_side: str = "left"
+    sensor_side: str = "left",
+    dtw_max_cost: float = 4.0
 ) -> Tuple[pd.DataFrame, Dict[str, Any], Dict[str, PipelineResult]]:
     """Execute Methods A, B, C, and D on the dataset and return comparison metrics.
 
@@ -75,6 +76,8 @@ def compare_all_methods(
         Sampling rate in Hz.
     sensor_side : str, default 'left'
         'left' or 'right' side for single-sensor data.
+    dtw_max_cost : float, default 4.0
+        DTW matching threshold.
 
     Returns
     -------
@@ -83,10 +86,10 @@ def compare_all_methods(
         - spread_metrics: max, min, spread, mcid comparison
         - results_by_method: dictionary mapping method key to PipelineResult
     """
-    res_a = run_method_a(data, sampling_rate_hz, sensor_side=sensor_side)
-    res_b = run_method_b(data, sampling_rate_hz, sensor_side=sensor_side)
-    res_c = run_method_c(data, sampling_rate_hz, sensor_side=sensor_side)
-    res_d = run_method_d(data, sampling_rate_hz, sensor_side=sensor_side)
+    res_a = run_method_a(data, sampling_rate_hz, sensor_side=sensor_side, dtw_max_cost=dtw_max_cost)
+    res_b = run_method_b(data, sampling_rate_hz, sensor_side=sensor_side, dtw_max_cost=dtw_max_cost)
+    res_c = run_method_c(data, sampling_rate_hz, sensor_side=sensor_side, dtw_max_cost=dtw_max_cost)
+    res_d = run_method_d(data, sampling_rate_hz, sensor_side=sensor_side, dtw_max_cost=dtw_max_cost)
 
     methods = [
         ("Method A (BarthDtw + RtsKalman)", res_a),

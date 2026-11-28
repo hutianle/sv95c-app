@@ -60,6 +60,7 @@ def run_pipeline_cached(
     trajectory_method_type: str,
     sensor_side: str,
     method_name: str,
+    dtw_max_cost: float = 4.0,
 ) -> PipelineResult:
     """Cached pipeline execution keyed by parameters and data shape/values."""
     return run_pipeline(
@@ -69,6 +70,7 @@ def run_pipeline_cached(
         trajectory_method_type=trajectory_method_type,
         sensor_side=sensor_side,
         method_name=method_name,
+        dtw_max_cost=dtw_max_cost,
     )
 
 
@@ -77,12 +79,14 @@ def run_comparison_cached(
     _data: pd.DataFrame,
     sampling_rate_hz: float,
     sensor_side: str,
+    dtw_max_cost: float = 4.0,
 ) -> Tuple[pd.DataFrame, Dict[str, Any], Dict[str, PipelineResult]]:
     """Cached execution of all four method configurations (A-D)."""
     return compare_all_methods(
         data=_data,
         sampling_rate_hz=sampling_rate_hz,
         sensor_side=sensor_side,
+        dtw_max_cost=dtw_max_cost,
     )
 
 
@@ -209,7 +213,9 @@ def main():
                         )
                     else:
                         val_summary = compute_validation_summary(raw_csv_df)
+                        fmt_name = "SensorLog (Apple Watch)" if val_summary.get("format") == "sensorlog" else "Sensor Logger / Calibrated IMU"
                         st.markdown("##### Upload Validation Summary")
+                        st.caption(f"**Detected Format:** `{fmt_name}`")
                         col_v1, col_v2 = st.columns(2)
                         col_v1.metric("Row Count", f"{val_summary['row_count']:,}")
                         col_v2.metric("Detected Rate", f"{val_summary['detected_rate_hz']:.1f} Hz")
@@ -272,6 +278,15 @@ def main():
             options=["RtsKalman with ZUPT", "ForwardBackwardIntegration (No Kalman/ZUPT)"],
             index=0,
             help="Kalman filter with zero-velocity updates (ZUPT) or double integration."
+        )
+
+        dtw_threshold = st.slider(
+            "DTW Sensitivity (Max Cost):",
+            min_value=2.0,
+            max_value=10.0,
+            value=4.0,
+            step=0.5,
+            help="DTW matching threshold. 4.0 is default for foot-worn IMU. 5.0–6.0 is recommended for ankle/shank placements where angular velocity amplitude is lower."
         )
 
         st.divider()
@@ -355,6 +370,7 @@ def main():
                 trajectory_method_type=traj_key,
                 sensor_side=sensor_side,
                 method_name=f"{segmenter_choice} + {traj_key}",
+                dtw_max_cost=dtw_threshold,
             )
             st.session_state["pipeline_result"] = result
             st.session_state["comparison_result"] = None
@@ -365,6 +381,7 @@ def main():
                 _data=data,
                 sampling_rate_hz=active_rate,
                 sensor_side=sensor_side,
+                dtw_max_cost=dtw_threshold,
             )
             st.session_state["comparison_result"] = (comp_df, spread_metrics, method_results)
             # Default pipeline result to Method A for the primary display

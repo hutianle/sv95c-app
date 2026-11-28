@@ -31,6 +31,15 @@ REQUIRED_COLUMNS: List[str] = [
     "gyroRotationZ",
 ]
 
+SENSOR_LOGGER_COLUMNS: List[str] = [
+    "acc_x",
+    "acc_y",
+    "acc_z",
+    "gyr_x",
+    "gyr_y",
+    "gyr_z",
+]
+
 # Standard gravity constant for G -> m/s^2
 G_TO_MPS2: float = 9.81
 
@@ -51,11 +60,23 @@ AXIS_MAPPINGS: Dict[str, Dict[str, str]] = {
         "validated": False,
         "description": "Swaps X and Y axes for lateral ankle placement with crown facing forward."
     },
+    "Lateral Ankle - Inverted (-Y -> +X, -X -> +Y, -Z -> +Z)": {
+        "acc_x": "-acc_y", "acc_y": "-acc_x", "acc_z": "-acc_z",
+        "gyr_x": "-gyr_y", "gyr_y": "-gyr_x", "gyr_z": "-gyr_z",
+        "validated": False,
+        "description": "Inverted lateral ankle mapping matching watch worn on lateral malleolus."
+    },
     "Anterior Ankle - Screen Facing Forward (+X -> +X, +Y -> +Y, -Z -> +Z)": {
         "acc_x": "acc_x", "acc_y": "acc_y", "acc_z": "-acc_z",
         "gyr_x": "gyr_x", "gyr_y": "gyr_y", "gyr_z": "-gyr_z",
         "validated": False,
         "description": "Inverts Z axis for anterior ankle mount with watch face pointing forward."
+    },
+    "Calibrated Ankle - Sagittal Pitch (+Z -> +X, -X -> +Y, +Y -> +Z)": {
+        "acc_x": "acc_z", "acc_y": "-acc_x", "acc_z": "acc_y",
+        "gyr_x": "gyr_z", "gyr_y": "-gyr_x", "gyr_z": "gyr_y",
+        "validated": False,
+        "description": "Rotates coordinate frame to align sagittal pitch with gaitmap foot body frame."
     },
     "Invert Vertical (+Z Inverted)": {
         "acc_x": "acc_x", "acc_y": "acc_y", "acc_z": "-acc_z",
@@ -66,8 +87,24 @@ AXIS_MAPPINGS: Dict[str, Dict[str, str]] = {
 }
 
 
+def detect_csv_format(df: pd.DataFrame) -> str:
+    """Identify whether the DataFrame follows SensorLog or Sensor Logger format.
+
+    Returns
+    -------
+    str
+        'sensorlog', 'sensor_logger', or 'unknown'
+    """
+    if all(col in df.columns for col in REQUIRED_COLUMNS):
+        return "sensorlog"
+    if all(col in df.columns for col in SENSOR_LOGGER_COLUMNS):
+        if "seconds_elapsed" in df.columns or "time" in df.columns or "timestamp" in df.columns:
+            return "sensor_logger"
+    return "unknown"
+
+
 def validate_sensorlog_columns(df: pd.DataFrame) -> Tuple[bool, List[str]]:
-    """Check if all required SensorLog columns exist in DataFrame.
+    """Check if all required columns exist in DataFrame for either supported format.
 
     Parameters
     ----------
@@ -79,8 +116,14 @@ def validate_sensorlog_columns(df: pd.DataFrame) -> Tuple[bool, List[str]]:
     Tuple[bool, List[str]]
         (is_valid, missing_columns)
     """
-    missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
-    return len(missing) == 0, missing
+    fmt = detect_csv_format(df)
+    if fmt == "sensorlog":
+        return True, []
+    elif fmt == "sensor_logger":
+        return True, []
+    else:
+        missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
+        return False, missing
 
 
 def compute_validation_summary(df: pd.DataFrame) -> Dict[str, Any]:
@@ -89,7 +132,7 @@ def compute_validation_summary(df: pd.DataFrame) -> Dict[str, Any]:
     Parameters
     ----------
     df : pd.DataFrame
-        Valid SensorLog DataFrame.
+        Valid SensorLog or Sensor Logger DataFrame.
 
     Returns
     -------
@@ -99,13 +142,24 @@ def compute_validation_summary(df: pd.DataFrame) -> Dict[str, Any]:
     """
     is_valid, missing = validate_sensorlog_columns(df)
     if not is_valid:
-        raise ValueError(f"Invalid SensorLog format. Missing required column(s): {', '.join(missing)}")
+        raise ValueError(f"Invalid sensor CSV format. Missing required column(s): {', '.join(missing)}")
 
     row_count = len(df)
-    t_acc = df["accelerometerTimestamp_sinceReboot"].to_numpy(dtype=float)
+    fmt = detect_csv_format(df)
 
-    # Missing values in required columns
-    missing_value_count = int(df[REQUIRED_COLUMNS].isna().sum().sum())
+    if fmt == "sensorlog":
+        t_acc = df["accelerometerTimestamp_sinceReboot"].to_numpy(dtype=float)
+        missing_value_count = int(df[REQUIRED_COLUMNS].isna().sum().sum())
+    else:
+        # Sensor Logger format
+        if "seconds_elapsed" in df.columns:
+            t_acc = df["seconds_elapsed"].to_numpy(dtype=float)
+        elif "time" in df.columns:
+            t_raw = df["time"].to_numpy(dtype=float)
+            t_acc = (t_raw - t_raw[0]) / 1e9 if t_raw[0] > 1e12 else (t_raw - t_raw[0])
+        else:
+            t_acc = np.arange(row_count, dtype=float) * 0.01
+        missing_value_count = int(df[SENSOR_LOGGER_COLUMNS].isna().sum().sum())
 
     # Duration and sampling rate
     if row_count > 1:
@@ -136,6 +190,7 @@ def compute_validation_summary(df: pd.DataFrame) -> Dict[str, Any]:
         "max_gap_s": max_gap_s,
         "missing_value_count": missing_value_count,
         "needs_windowing": needs_windowing,
+        "format": fmt,
     }
 
 
@@ -202,34 +257,81 @@ def parse_sensorlog_to_gaitmap(
     """
     is_valid, missing = validate_sensorlog_columns(df)
     if not is_valid:
-        raise ValueError(f"Invalid SensorLog format. Missing required column(s): {', '.join(missing)}")
+        raise ValueError(f"Invalid sensor CSV format. Missing required column(s): {', '.join(missing)}")
 
-    # Clean rows with NaNs in required columns
-    clean_df = df.dropna(subset=REQUIRED_COLUMNS).copy()
-    if len(clean_df) == 0:
-        raise ValueError("SensorLog CSV contains no valid non-empty data rows.")
+    fmt = detect_csv_format(df)
 
-    # Apply windowing if requested
-    t_acc = clean_df["accelerometerTimestamp_sinceReboot"].to_numpy(dtype=float)
-    t_start = t_acc[0]
-    if window_start_min is not None and window_length_min is not None:
-        win_start_s = t_start + (window_start_min * 60.0)
-        win_end_s = win_start_s + (window_length_min * 60.0)
-        mask = (t_acc >= win_start_s) & (t_acc <= win_end_s)
-        clean_df = clean_df[mask].copy()
+    if fmt == "sensorlog":
+        # Clean rows with NaNs in required columns
+        clean_df = df.dropna(subset=REQUIRED_COLUMNS).copy()
         if len(clean_df) == 0:
-            raise ValueError(f"No data in selected time window [{window_start_min} min, {window_start_min + window_length_min} min].")
+            raise ValueError("SensorLog CSV contains no valid non-empty data rows.")
+
+        # Apply windowing if requested
         t_acc = clean_df["accelerometerTimestamp_sinceReboot"].to_numpy(dtype=float)
+        t_start = t_acc[0]
+        if window_start_min is not None and window_length_min is not None:
+            win_start_s = t_start + (window_start_min * 60.0)
+            win_end_s = win_start_s + (window_length_min * 60.0)
+            mask = (t_acc >= win_start_s) & (t_acc <= win_end_s)
+            clean_df = clean_df[mask].copy()
+            if len(clean_df) == 0:
+                raise ValueError(f"No data in selected time window [{window_start_min} min, {window_start_min + window_length_min} min].")
+            t_acc = clean_df["accelerometerTimestamp_sinceReboot"].to_numpy(dtype=float)
 
-    # Unit conversion: G -> m/s^2 (multiply by 9.81)
-    acc_x = clean_df["accelerometerAccelerationX"].to_numpy(dtype=float) * G_TO_MPS2
-    acc_y = clean_df["accelerometerAccelerationY"].to_numpy(dtype=float) * G_TO_MPS2
-    acc_z = clean_df["accelerometerAccelerationZ"].to_numpy(dtype=float) * G_TO_MPS2
+        # Unit conversion: G -> m/s^2 (multiply by 9.81)
+        acc_x = clean_df["accelerometerAccelerationX"].to_numpy(dtype=float) * G_TO_MPS2
+        acc_y = clean_df["accelerometerAccelerationY"].to_numpy(dtype=float) * G_TO_MPS2
+        acc_z = clean_df["accelerometerAccelerationZ"].to_numpy(dtype=float) * G_TO_MPS2
 
-    # Gyroscope is already rad/s
-    gyr_x = clean_df["gyroRotationX"].to_numpy(dtype=float)
-    gyr_y = clean_df["gyroRotationY"].to_numpy(dtype=float)
-    gyr_z = clean_df["gyroRotationZ"].to_numpy(dtype=float)
+        # Gyroscope is already rad/s
+        gyr_x = clean_df["gyroRotationX"].to_numpy(dtype=float)
+        gyr_y = clean_df["gyroRotationY"].to_numpy(dtype=float)
+        gyr_z = clean_df["gyroRotationZ"].to_numpy(dtype=float)
+    else:
+        # Sensor Logger / Generic IMU format
+        clean_df = df.dropna(subset=SENSOR_LOGGER_COLUMNS).copy()
+        if len(clean_df) == 0:
+            raise ValueError("Uploaded CSV contains no valid non-empty data rows.")
+
+        if "seconds_elapsed" in clean_df.columns:
+            t_acc = clean_df["seconds_elapsed"].to_numpy(dtype=float)
+        elif "time" in clean_df.columns:
+            t_raw = clean_df["time"].to_numpy(dtype=float)
+            t_acc = (t_raw - t_raw[0]) / 1e9 if t_raw[0] > 1e12 else (t_raw - t_raw[0])
+        else:
+            t_acc = np.arange(len(clean_df), dtype=float) * 0.01
+
+        t_start = t_acc[0]
+        if window_start_min is not None and window_length_min is not None:
+            win_start_s = t_start + (window_start_min * 60.0)
+            win_end_s = win_start_s + (window_length_min * 60.0)
+            mask = (t_acc >= win_start_s) & (t_acc <= win_end_s)
+            clean_df = clean_df[mask].copy()
+            if len(clean_df) == 0:
+                raise ValueError(f"No data in selected time window [{window_start_min} min, {window_start_min + window_length_min} min].")
+            if "seconds_elapsed" in clean_df.columns:
+                t_acc = clean_df["seconds_elapsed"].to_numpy(dtype=float)
+            elif "time" in clean_df.columns:
+                t_raw = clean_df["time"].to_numpy(dtype=float)
+                t_acc = (t_raw - t_raw[0]) / 1e9 if t_raw[0] > 1e12 else (t_raw - t_raw[0])
+            else:
+                t_acc = np.arange(len(clean_df), dtype=float) * 0.01
+
+        acc_x = clean_df["acc_x"].to_numpy(dtype=float)
+        acc_y = clean_df["acc_y"].to_numpy(dtype=float)
+        acc_z = clean_df["acc_z"].to_numpy(dtype=float)
+
+        # Scale G -> m/s^2 if dynamic range is small (e.g. <= 5.0 G)
+        max_dyn = max(np.abs(acc_x).max(), np.abs(acc_y).max(), np.abs(acc_z).max())
+        if max_dyn <= 5.0:
+            acc_x = acc_x * G_TO_MPS2
+            acc_y = acc_y * G_TO_MPS2
+            acc_z = acc_z * G_TO_MPS2
+
+        gyr_x = clean_df["gyr_x"].to_numpy(dtype=float)
+        gyr_y = clean_df["gyr_y"].to_numpy(dtype=float)
+        gyr_z = clean_df["gyr_z"].to_numpy(dtype=float)
 
     # Axis remapping
     acc_x, acc_y, acc_z, gyr_x, gyr_y, gyr_z = apply_axis_mapping(
