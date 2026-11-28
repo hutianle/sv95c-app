@@ -21,15 +21,16 @@ A Streamlit web application providing a user-friendly laboratory tool to run the
 1. **Slice 1 — Demo Mode (Instant Smoke Test):**
    * One-click demo loading gaitmap's built-in healthy adult dataset (2x20 m walk, foot-worn IMUs, 204.8 Hz, 38.7 s).
    * Exact reproducibility of verified benchmark numbers: Left SV95C `1.373 m/s`, Right SV95C `1.410 m/s`, Pooled SV95C `1.393 m/s` (52 parameterized strides).
-2. **Slice 2 — SensorLog CSV Upload:**
-   * Accepts CSV exports from the iOS **SensorLog** app on Apple Watch.
-   * Auto-validates accelerometer (`accelerometerAccelerationX/Y/Z` in G) and gyroscope (`gyroRotationX/Y/Z` in rad/s) columns with timestamp alignment.
-   * Converts acceleration to $m/s^2$ ($\times 9.81$).
-   * Interactive axis-mapping dropdown (defaulting to identity labelled *"orientation unvalidated"*).
-   * File summary panel (sampling rate, duration, row count, time gaps, NaNs).
+2. **Slice 2 — Dual-Format CSV Upload (SensorLog & Sensor Logger):**
+   * Accepts CSV exports from the iOS **SensorLog** app on Apple Watch (`accelerometerTimestamp_sinceReboot`, `accelerometerAccelerationX/Y/Z` in G, `gyroRotationX/Y/Z` in rad/s).
+   * Also accepts standard **Sensor Logger** / calibrated 6-axis IMU CSV files (`time`, `seconds_elapsed`, `acc_x/y/z`, `gyr_x/y/z`).
+   * Automatically converts acceleration to $m/s^2$ ($\times 9.81$) when in G and preserves native $m/s^2$ calibration.
+   * Interactive axis-mapping dropdown with validated options for lateral, anterior, and inverted watch strap orientations.
+   * File summary panel (format detection, sampling rate, duration, row count, time gaps, NaNs).
    * Size guard: warns and requires time window selection if file exceeds 2,000,000 rows (~5.5 hours at 100 Hz).
-3. **Slice 3 — Algorithm Selection & Method Comparison:**
+3. **Slice 3 — Algorithm Selection, Method Comparison & DTW Tuning:**
    * Selectable segmentation (`BarthDtw`, `ConstrainedBarthDtw`), gait-event detection (`RamppEventDetection`), and trajectory reconstruction (`RtsKalman with ZUPT`, `ForwardBackwardIntegration`).
+   * **DTW Sensitivity (Max Cost) slider** allowing fine-tuning of DTW matching thresholds (default 4.0 for foot IMU, 5.0–6.0 recommended for ankle/shank placements).
    * **"Compare All Methods"** button executes the 4 standard configurations (Methods A–D) side-by-side, reports parameter spread (`max - min`), and evaluates consistency against the **0.10 m/s Minimum Clinically Important Difference (MCID)** (Servais et al. 2022).
 4. **Slice 4 — Export & Data Quality:**
    * Download per-stride CSV (`s_id`, start/end sample & time, stride length, stride time, gait velocity).
@@ -111,7 +112,7 @@ Open your browser at `http://localhost:8501`.
 
 ## 🧪 Running Acceptance Tests
 
-Run the test suite verifying all 6 acceptance criteria from section 9:
+Run the test suite verifying all 7 acceptance criteria from section 9:
 ```bash
 pytest -v tests/test_pipeline.py
 ```
@@ -123,6 +124,7 @@ Expected verification results:
 * `test_9_4_resampling_regression_and_no_linear_interp`: 100 Hz polyphase yields pooled SV95C `1.392 m/s` and zero linear interpolation calls anywhere in codebase.
 * `test_9_5_upload_validation`: Missing SensorLog columns raise descriptive error; valid 100 Hz data preserves sampling grid without re-resampling.
 * `test_9_6_zero_stride_handling`: Zero detected strides produces diagnostic advice banner without application crashes.
+* `test_9_7_sensor_logger_calibrated_format_support`: Dual-format validation and parsing for Sensor Logger / calibrated 6-axis IMU CSV files.
 
 ---
 
