@@ -47,43 +47,43 @@ G_TO_MPS2: float = 9.81
 MAX_UNWINDOWED_ROWS: int = 2_000_000
 
 # Predefined axis mapping options
-AXIS_MAPPINGS: Dict[str, Dict[str, str]] = {
-    "Identity (Default - orientation unvalidated)": {
-        "acc_x": "acc_x", "acc_y": "acc_y", "acc_z": "acc_z",
-        "gyr_x": "gyr_x", "gyr_y": "gyr_y", "gyr_z": "gyr_z",
-        "validated": False,
-        "description": "Standard watch coordinate frame without axis remapping. Orientation is unvalidated."
+AXIS_MAPPINGS: Dict[str, Dict[str, Any]] = {
+    "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Forward (+Y->+X, +Z->+Y, +X->+Z)": {
+        "acc_x": "acc_y", "acc_y": "acc_z", "acc_z": "acc_x",
+        "gyr_x": "gyr_y", "gyr_y": "gyr_z", "gyr_z": "gyr_x",
+        "validated": True,
+        "description": "Standard ankle placement: watch over lateral malleolus (ankle bone), screen facing outward, crown facing ground, strap horizontal with 12 o'clock facing forward."
     },
-    "Lateral Ankle - Crown Forward (+Y -> +X, +X -> +Y, +Z -> +Z)": {
+    "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Backward (-Y->+X, +Z->+Y, +X->+Z)": {
+        "acc_x": "-acc_y", "acc_y": "acc_z", "acc_z": "acc_x",
+        "gyr_x": "-gyr_y", "gyr_y": "gyr_z", "gyr_z": "gyr_x",
+        "validated": True,
+        "description": "Standard ankle placement: watch over lateral malleolus (ankle bone), screen facing outward, crown facing ground, strap horizontal with 12 o'clock facing backward."
+    },
+    "Lateral Ankle — Crown Forward (+Y->+X, +X->+Y, +Z->+Z)": {
         "acc_x": "acc_y", "acc_y": "acc_x", "acc_z": "acc_z",
         "gyr_x": "gyr_y", "gyr_y": "gyr_x", "gyr_z": "gyr_z",
         "validated": False,
         "description": "Swaps X and Y axes for lateral ankle placement with crown facing forward."
     },
-    "Lateral Ankle - Inverted (-Y -> +X, -X -> +Y, -Z -> +Z)": {
+    "Lateral Ankle — Inverted (-Y->+X, -X->+Y, -Z->+Z)": {
         "acc_x": "-acc_y", "acc_y": "-acc_x", "acc_z": "-acc_z",
         "gyr_x": "-gyr_y", "gyr_y": "-gyr_x", "gyr_z": "-gyr_z",
         "validated": False,
         "description": "Inverted lateral ankle mapping matching watch worn on lateral malleolus."
     },
-    "Anterior Ankle - Screen Facing Forward (+X -> +X, +Y -> +Y, -Z -> +Z)": {
+    "Anterior Ankle — Screen Facing Forward (+X->+X, +Y->+Y, -Z->+Z)": {
         "acc_x": "acc_x", "acc_y": "acc_y", "acc_z": "-acc_z",
         "gyr_x": "gyr_x", "gyr_y": "gyr_y", "gyr_z": "-gyr_z",
         "validated": False,
         "description": "Inverts Z axis for anterior ankle mount with watch face pointing forward."
     },
-    "Calibrated Ankle - Sagittal Pitch (+Z -> +X, -X -> +Y, +Y -> +Z)": {
-        "acc_x": "acc_z", "acc_y": "-acc_x", "acc_z": "acc_y",
-        "gyr_x": "gyr_z", "gyr_y": "-gyr_x", "gyr_z": "gyr_y",
+    "Identity (Orientation unvalidated)": {
+        "acc_x": "acc_x", "acc_y": "acc_y", "acc_z": "acc_z",
+        "gyr_x": "gyr_x", "gyr_y": "gyr_y", "gyr_z": "gyr_z",
         "validated": False,
-        "description": "Rotates coordinate frame to align sagittal pitch with gaitmap foot body frame."
+        "description": "Standard watch coordinate frame without axis remapping. Orientation is unvalidated."
     },
-    "Invert Vertical (+Z Inverted)": {
-        "acc_x": "acc_x", "acc_y": "acc_y", "acc_z": "-acc_z",
-        "gyr_x": "gyr_x", "gyr_y": "gyr_y", "gyr_z": "-gyr_z",
-        "validated": False,
-        "description": "Inverts the Z axis."
-    }
 }
 
 
@@ -194,6 +194,9 @@ def compute_validation_summary(df: pd.DataFrame) -> Dict[str, Any]:
     }
 
 
+DEFAULT_AXIS_MAPPING: str = "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Forward (+Y->+X, +Z->+Y, +X->+Z)"
+
+
 def apply_axis_mapping(
     acc_x: np.ndarray,
     acc_y: np.ndarray,
@@ -201,11 +204,11 @@ def apply_axis_mapping(
     gyr_x: np.ndarray,
     gyr_y: np.ndarray,
     gyr_z: np.ndarray,
-    mapping_name: str = "Identity (Default - orientation unvalidated)"
+    mapping_name: str = DEFAULT_AXIS_MAPPING
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Apply axis remapping to accelerometer and gyroscope signals."""
     if mapping_name not in AXIS_MAPPINGS:
-        mapping_name = "Identity (Default - orientation unvalidated)"
+        mapping_name = list(AXIS_MAPPINGS.keys())[0]
 
     raw_signals = {
         "acc_x": acc_x, "acc_y": acc_y, "acc_z": acc_z,
@@ -228,7 +231,7 @@ def apply_axis_mapping(
 def parse_sensorlog_to_gaitmap(
     df: pd.DataFrame,
     sensor_name: str = "left_sensor",
-    axis_mapping: str = "Identity (Default - orientation unvalidated)",
+    axis_mapping: str = DEFAULT_AXIS_MAPPING,
     window_start_min: Optional[float] = None,
     window_length_min: Optional[float] = None,
     target_sampling_rate_hz: float = 100.0
