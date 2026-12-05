@@ -17,7 +17,7 @@ from gaitmap.example_data import get_healthy_example_imu_data
 
 from src.resampling import resample_imu_dataframe
 from src.sensorlog import (
-    AXIS_MAPPINGS,
+    DEFAULT_AXIS_MAPPING,
     compute_validation_summary,
     parse_sensorlog_to_gaitmap,
     validate_sensorlog_columns,
@@ -193,14 +193,7 @@ def main():
             )
             sensor_side = "right" if "Right" in ankle_side else "left"
 
-            axis_mapping_choice = st.selectbox(
-                "Watch Axis Alignment:",
-                options=list(AXIS_MAPPINGS.keys()),
-                index=0,
-                help="Watch coordinate frame mapping to gaitmap foot sensor frame. Default is unvalidated identity."
-            )
-            if not AXIS_MAPPINGS[axis_mapping_choice]["validated"]:
-                st.caption("⚠️ *Note: Orientation unvalidated for this mapping. Check DTW detection rate.*")
+            st.caption("Watch mounting (fixed): screen facing out, crown (3 o'clock) down, 12 o'clock forward.")
 
             if uploaded_file is not None:
                 try:
@@ -240,7 +233,7 @@ def main():
                                 gait_df, final_rate, meta = parse_sensorlog_to_gaitmap(
                                     df=raw_csv_df,
                                     sensor_name=s_name,
-                                    axis_mapping=axis_mapping_choice,
+                                    axis_mapping=DEFAULT_AXIS_MAPPING,
                                     window_start_min=win_start,
                                     window_length_min=win_len,
                                     target_sampling_rate_hz=100.0,

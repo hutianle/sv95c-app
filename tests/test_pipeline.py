@@ -9,12 +9,14 @@ Verifies:
 - 9.6 Zero-stride handling (no crash, clear diagnostic banner)
 """
 
+import io
 import os
 import re
 import numpy as np
 import pandas as pd
 import pytest
 from gaitmap.example_data import get_healthy_example_imu_data
+from streamlit.testing.v1 import AppTest
 
 from src.pipeline import (
     run_method_a,
@@ -26,6 +28,8 @@ from src.pipeline import (
 from src.analysis import compare_all_methods
 from src.resampling import resample_imu_dataframe
 from src.sensorlog import (
+    DEFAULT_AXIS_MAPPING,
+    G_TO_MPS2,
     REQUIRED_COLUMNS,
     validate_sensorlog_columns,
     compute_validation_summary,
@@ -256,3 +260,75 @@ def test_9_7_sensor_logger_calibrated_format_support():
     assert isinstance(gait_df.columns, pd.MultiIndex)
     assert ("left_sensor", "acc_x") in gait_df.columns
     assert ("left_sensor", "gyr_z") in gait_df.columns
+
+
+def test_9_8_fixed_axis_mapping_upload_path():
+    """Verify SensorLog CSV upload conversion applies the fixed validated axis mapping."""
+    expected_mapping = (
+        "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Forward "
+        "(+Y->+X, +Z->+Y, +X->+Z)"
+    )
+    assert DEFAULT_AXIS_MAPPING == expected_mapping
+
+    # Build a small 100 Hz SensorLog-format CSV with distinct axis values
+    n_rows = 20
+    header = ",".join(REQUIRED_COLUMNS)
+    rows = [
+        f"{i * 0.01:.4f},1.0,2.0,3.0,{i * 0.01:.4f},0.4,0.5,0.6"
+        for i in range(n_rows)
+    ]
+    csv_text = "\n".join([header] + rows)
+    raw_csv_df = pd.read_csv(io.StringIO(csv_text))
+
+    is_valid, missing_cols = validate_sensorlog_columns(raw_csv_df)
+    assert is_valid is True
+    assert missing_cols == []
+
+    summary = compute_validation_summary(raw_csv_df)
+    assert summary["format"] == "sensorlog"
+    assert summary["row_count"] == n_rows
+
+    # Match app.py upload call: sensor_side defaults to right -> right_sensor, 100 Hz target
+    gait_df, final_rate, meta = parse_sensorlog_to_gaitmap(
+        df=raw_csv_df,
+        sensor_name="right_sensor",
+        axis_mapping=DEFAULT_AXIS_MAPPING,
+        target_sampling_rate_hz=100.0,
+    )
+
+    assert np.isclose(final_rate, 100.0, atol=0.1)
+    assert meta["axis_mapping"] == expected_mapping
+    assert meta["orientation_validated"] is True
+
+    # +Y->+X, +Z->+Y, +X->+Z and G -> m/s^2 (* 9.81)
+    assert np.allclose(gait_df[("right_sensor", "acc_x")], 2.0 * G_TO_MPS2)
+    assert np.allclose(gait_df[("right_sensor", "acc_y")], 3.0 * G_TO_MPS2)
+    assert np.allclose(gait_df[("right_sensor", "acc_z")], 1.0 * G_TO_MPS2)
+    assert np.allclose(gait_df[("right_sensor", "gyr_x")], 0.5)
+    assert np.allclose(gait_df[("right_sensor", "gyr_y")], 0.6)
+    assert np.allclose(gait_df[("right_sensor", "gyr_z")], 0.4)
+
+
+def test_9_9_ui_fixed_watch_mounting_no_axis_selectbox():
+    """Verify UI removes Watch Axis Alignment selectbox, shows static mounting caption, and keeps defaults."""
+    app_path = os.path.join(os.path.dirname(__file__), "..", "app.py")
+    with open(app_path, "r", encoding="utf-8") as f:
+        app_source = f.read()
+
+    assert "Watch Axis Alignment" not in app_source
+    assert "Default is unvalidated identity" not in app_source
+    assert "Orientation unvalidated for this mapping" not in app_source
+
+    at = AppTest.from_file(app_path, default_timeout=30).run()
+    at.sidebar.radio[0].set_value("Upload SensorLog CSV").run()
+
+    all_select_labels = [sb.label for sb in at.selectbox] + [sb.label for sb in at.sidebar.selectbox]
+    assert all("Watch Axis Alignment" not in label for label in all_select_labels)
+
+    sidebar_selects = {sb.label: sb.value for sb in at.sidebar.selectbox}
+    assert sidebar_selects["Ankle Attachment Side:"] == "Right Ankle (Default)"
+    assert sidebar_selects["Stride Segmentation:"] == "BarthDtw"
+    assert sidebar_selects["Trajectory Reconstruction:"] == "RtsKalman with ZUPT"
+
+    captions = [c.value for c in at.sidebar.caption]
+    assert any("Watch mounting (fixed):" in c for c in captions)
