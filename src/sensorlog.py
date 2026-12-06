@@ -13,9 +13,13 @@ Gyroscope:
   - gyroRotationZ (rad/s)
 """
 
-from typing import Dict, List, Optional, Tuple, Any
+import io
+import posixpath
+import zipfile
+from typing import Any, Dict, IO, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
+from scipy.interpolate import interp1d
 
 from src.resampling import resample_imu_dataframe
 
@@ -43,16 +47,30 @@ SENSOR_LOGGER_COLUMNS: List[str] = [
 # Standard gravity constant for G -> m/s^2
 G_TO_MPS2: float = 9.81
 
+# Conversion factor for rad/s -> deg/s
+RAD_TO_DEG: float = 57.2958
+
+# Required files and columns for SensorLog watchOS zip exports
+WATCH_ZIP_ACC_FILENAME: str = "WatchAccelerometerUncalibrated.csv"
+WATCH_ZIP_GYR_FILENAME: str = "WristMotion.csv"
+WATCH_ZIP_ACC_COLUMNS: List[str] = ["seconds_elapsed", "x", "y", "z"]
+WATCH_ZIP_GYR_COLUMNS: List[str] = [
+    "seconds_elapsed",
+    "rotationRateX",
+    "rotationRateY",
+    "rotationRateZ",
+]
+
 # Size guard limit (rows): ~5.5 hours at 100 Hz
 MAX_UNWINDOWED_ROWS: int = 2_000_000
 
 # Predefined axis mapping options
 AXIS_MAPPINGS: Dict[str, Dict[str, Any]] = {
-    "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Forward (+Y->+X, +Z->+Y, +X->+Z)": {
+    "Lateral Malleolus (Default) — Screen Out, Crown Up, Top Forward (+Y->+X, +Z->+Y, +X->+Z)": {
         "acc_x": "acc_y", "acc_y": "acc_z", "acc_z": "acc_x",
         "gyr_x": "gyr_y", "gyr_y": "gyr_z", "gyr_z": "gyr_x",
         "validated": True,
-        "description": "Standard ankle placement: watch over lateral malleolus (ankle bone), screen facing outward, crown facing ground, strap horizontal with 12 o'clock facing forward."
+        "description": "Standard ankle placement: watch over lateral malleolus (ankle bone), screen facing outward, crown facing up, strap horizontal with 12 o'clock facing forward."
     },
     "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Backward (-Y->+X, +Z->+Y, +X->+Z)": {
         "acc_x": "-acc_y", "acc_y": "acc_z", "acc_z": "acc_x",
@@ -194,7 +212,117 @@ def compute_validation_summary(df: pd.DataFrame) -> Dict[str, Any]:
     }
 
 
-DEFAULT_AXIS_MAPPING: str = "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Forward (+Y->+X, +Z->+Y, +X->+Z)"
+DEFAULT_AXIS_MAPPING: str = "Lateral Malleolus (Default) — Screen Out, Crown Up, Top Forward (+Y->+X, +Z->+Y, +X->+Z)"
+
+
+def _find_zip_member(zf: zipfile.ZipFile, target_filename: str) -> Optional[str]:
+    """Locate a CSV member inside a zip archive, ignoring macOS resource forks."""
+    candidates = [
+        name for name in zf.namelist()
+        if not name.endswith("/")
+        and not name.startswith("__MACOSX/")
+        and not posixpath.basename(name).startswith("._")
+    ]
+    if target_filename in candidates:
+        return target_filename
+    for name in candidates:
+        if posixpath.basename(name) == target_filename:
+            return name
+    return None
+
+
+def parse_watch_zip_to_dataframe(zip_bytes: Union[bytes, bytearray, IO[bytes]]) -> pd.DataFrame:
+    """Parse a raw SensorLog watchOS zip archive into a uniform 100 Hz device-frame DataFrame.
+
+    Reads WatchAccelerometerUncalibrated.csv (negated G -> m/s^2) and WristMotion.csv
+    (rotationRate rad/s -> deg/s), aligns both onto their overlapping uniform 100 Hz
+    time grid, and returns a DataFrame ready for the generic branch of
+    `parse_sensorlog_to_gaitmap`.
+    """
+    buf: IO[bytes] = io.BytesIO(zip_bytes) if isinstance(zip_bytes, (bytes, bytearray)) else zip_bytes
+    try:
+        zf = zipfile.ZipFile(buf, "r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Uploaded file is not a valid ZIP archive.") from exc
+
+    with zf:
+        acc_member = _find_zip_member(zf, WATCH_ZIP_ACC_FILENAME)
+        gyr_member = _find_zip_member(zf, WATCH_ZIP_GYR_FILENAME)
+        missing_files = [
+            fname for fname, member in (
+                (WATCH_ZIP_ACC_FILENAME, acc_member),
+                (WATCH_ZIP_GYR_FILENAME, gyr_member),
+            )
+            if member is None
+        ]
+        if missing_files:
+            raise ValueError(
+                "Invalid SensorLog watchOS zip archive. Missing required file(s): "
+                + ", ".join(missing_files)
+            )
+
+        with zf.open(acc_member) as acc_file:
+            acc_df = pd.read_csv(acc_file)
+        with zf.open(gyr_member) as gyr_file:
+            gyr_df = pd.read_csv(gyr_file)
+
+    missing_acc = [c for c in WATCH_ZIP_ACC_COLUMNS if c not in acc_df.columns]
+    if missing_acc:
+        raise ValueError(
+            f"{WATCH_ZIP_ACC_FILENAME} missing required column(s): {', '.join(missing_acc)}"
+        )
+    missing_gyr = [c for c in WATCH_ZIP_GYR_COLUMNS if c not in gyr_df.columns]
+    if missing_gyr:
+        raise ValueError(
+            f"{WATCH_ZIP_GYR_FILENAME} missing required column(s): {', '.join(missing_gyr)}"
+        )
+
+    acc_clean = (
+        acc_df[WATCH_ZIP_ACC_COLUMNS]
+        .dropna()
+        .sort_values("seconds_elapsed")
+        .drop_duplicates(subset=["seconds_elapsed"], keep="first")
+    )
+    gyr_clean = (
+        gyr_df[WATCH_ZIP_GYR_COLUMNS]
+        .dropna()
+        .sort_values("seconds_elapsed")
+        .drop_duplicates(subset=["seconds_elapsed"], keep="first")
+    )
+
+    if len(acc_clean) < 2 or len(gyr_clean) < 2:
+        raise ValueError("Watch zip CSV files must each contain at least 2 valid samples.")
+
+    t_acc = acc_clean["seconds_elapsed"].to_numpy(dtype=float)
+    t_gyr = gyr_clean["seconds_elapsed"].to_numpy(dtype=float)
+
+    t_start = max(float(t_acc[0]), float(t_gyr[0]))
+    t_end = min(float(t_acc[-1]), float(t_gyr[-1]))
+    if t_end <= t_start:
+        raise ValueError("Watch accelerometer and gyroscope timestamps do not overlap.")
+
+    grid_start = float(np.ceil(t_start * 100.0) / 100.0)
+    t_grid = np.arange(grid_start, t_end, 0.01, dtype=float)
+    t_grid = t_grid[(t_grid >= t_start) & (t_grid <= t_end)]
+    if len(t_grid) < 2:
+        raise ValueError("Overlapping watch recording is too short to resample at 100 Hz.")
+
+    # SensorLog watchOS exports uncalibrated accelerometer sign-flipped relative to proper acceleration
+    acc_mps2 = -acc_clean[["x", "y", "z"]].to_numpy(dtype=float) * G_TO_MPS2
+    gyr_dps = gyr_clean[["rotationRateX", "rotationRateY", "rotationRateZ"]].to_numpy(dtype=float) * RAD_TO_DEG
+
+    acc_uniform = interp1d(t_acc, acc_mps2, axis=0, kind="linear", bounds_error=True)(t_grid)
+    gyr_uniform = interp1d(t_gyr, gyr_dps, axis=0, kind="linear", bounds_error=True)(t_grid)
+
+    return pd.DataFrame({
+        "seconds_elapsed": t_grid - t_grid[0],
+        "acc_x": acc_uniform[:, 0],
+        "acc_y": acc_uniform[:, 1],
+        "acc_z": acc_uniform[:, 2],
+        "gyr_x": gyr_uniform[:, 0],
+        "gyr_y": gyr_uniform[:, 1],
+        "gyr_z": gyr_uniform[:, 2],
+    })
 
 
 def apply_axis_mapping(

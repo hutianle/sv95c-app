@@ -20,6 +20,7 @@ from src.sensorlog import (
     DEFAULT_AXIS_MAPPING,
     compute_validation_summary,
     parse_sensorlog_to_gaitmap,
+    parse_watch_zip_to_dataframe,
     validate_sensorlog_columns,
 )
 from src.pipeline import (
@@ -134,7 +135,7 @@ def main():
             "Select input data:",
             options=["Try Example Data", "Upload SensorLog CSV"],
             index=0,
-            help="Use gaitmap's verified 204.8 Hz healthy adult dataset or upload an Apple Watch SensorLog CSV."
+            help="Use gaitmap's verified 204.8 Hz healthy adult dataset or upload an Apple Watch SensorLog CSV or watchOS zip."
         )
 
         sensor_side = "right"
@@ -177,12 +178,12 @@ def main():
                     st.success("Example data loaded successfully!")
 
         else:
-            # SensorLog CSV Upload
-            st.caption("Upload a CSV file exported by the **SensorLog** iOS app on an Apple Watch.")
+            # SensorLog CSV or watchOS Zip Upload
+            st.caption("Upload a CSV file or a raw **SensorLog watchOS** `.zip` archive exported from an Apple Watch.")
             uploaded_file = st.file_uploader(
-                "Choose SensorLog CSV:",
-                type=["csv"],
-                help="Requires accelerometer & gyro timestamp and 3-axis acceleration/rotation columns."
+                "Choose SensorLog CSV or Watch Zip:",
+                type=["csv", "zip"],
+                help="Accepts a raw SensorLog watchOS .zip archive directly, or a SensorLog / Sensor Logger CSV file."
             )
 
             ankle_side = st.selectbox(
@@ -193,11 +194,16 @@ def main():
             )
             sensor_side = "right" if "Right" in ankle_side else "left"
 
-            st.caption("Watch mounting (fixed): screen facing out, crown (3 o'clock) down, 12 o'clock forward.")
+            st.caption("Watch mounting (fixed): screen facing out, crown (3 o'clock) up, 12 o'clock forward.")
 
             if uploaded_file is not None:
                 try:
-                    raw_csv_df = pd.read_csv(uploaded_file)
+                    is_zip = uploaded_file.name.lower().endswith(".zip")
+                    if is_zip:
+                        raw_csv_df = parse_watch_zip_to_dataframe(uploaded_file.getvalue())
+                    else:
+                        raw_csv_df = pd.read_csv(uploaded_file)
+
                     is_valid, missing_cols = validate_sensorlog_columns(raw_csv_df)
                     if not is_valid:
                         st.error(
@@ -206,7 +212,12 @@ def main():
                         )
                     else:
                         val_summary = compute_validation_summary(raw_csv_df)
-                        fmt_name = "SensorLog (Apple Watch)" if val_summary.get("format") == "sensorlog" else "Sensor Logger / Calibrated IMU"
+                        if is_zip:
+                            fmt_name = "SensorLog watchOS (Zip)"
+                        elif val_summary.get("format") == "sensorlog":
+                            fmt_name = "SensorLog (Apple Watch)"
+                        else:
+                            fmt_name = "Sensor Logger / Calibrated IMU"
                         st.markdown("##### Upload Validation Summary")
                         st.caption(f"**Detected Format:** `{fmt_name}`")
                         col_v1, col_v2 = st.columns(2)
@@ -227,7 +238,7 @@ def main():
                             win_start = st.number_input("Start Minute", min_value=0.0, max_value=float(val_summary["duration_s"] / 60.0), value=0.0, step=1.0)
                             win_len = st.number_input("Window Length (minutes)", min_value=0.5, max_value=120.0, value=10.0, step=1.0)
 
-                        if st.button("🔄 Process & Load CSV", use_container_width=True):
+                        if st.button("🔄 Process & Load Data", use_container_width=True):
                             with st.spinner("Converting units, remapping axes, and resampling..."):
                                 s_name = "left_sensor" if sensor_side == "left" else "right_sensor"
                                 gait_df, final_rate, meta = parse_sensorlog_to_gaitmap(
@@ -240,7 +251,8 @@ def main():
                                 )
                                 st.session_state["raw_data"] = gait_df
                                 st.session_state["sampling_rate"] = final_rate
-                                st.session_state["data_source_label"] = f"Uploaded CSV ({uploaded_file.name})"
+                                source_kind = "Watch Zip" if is_zip else "CSV"
+                                st.session_state["data_source_label"] = f"Uploaded {source_kind} ({uploaded_file.name})"
                                 st.session_state["metadata"] = meta
                                 st.session_state["pipeline_result"] = None
                                 st.session_state["comparison_result"] = None

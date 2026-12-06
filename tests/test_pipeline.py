@@ -12,6 +12,7 @@ Verifies:
 import io
 import os
 import re
+import zipfile
 import numpy as np
 import pandas as pd
 import pytest
@@ -28,12 +29,15 @@ from src.pipeline import (
 from src.analysis import compare_all_methods
 from src.resampling import resample_imu_dataframe
 from src.sensorlog import (
+    AXIS_MAPPINGS,
     DEFAULT_AXIS_MAPPING,
     G_TO_MPS2,
+    RAD_TO_DEG,
     REQUIRED_COLUMNS,
     validate_sensorlog_columns,
     compute_validation_summary,
     parse_sensorlog_to_gaitmap,
+    parse_watch_zip_to_dataframe,
 )
 
 
@@ -265,10 +269,11 @@ def test_9_7_sensor_logger_calibrated_format_support():
 def test_9_8_fixed_axis_mapping_upload_path():
     """Verify SensorLog CSV upload conversion applies the fixed validated axis mapping."""
     expected_mapping = (
-        "Lateral Malleolus (Default) — Screen Out, Crown Down, Top Forward "
+        "Lateral Malleolus (Default) — Screen Out, Crown Up, Top Forward "
         "(+Y->+X, +Z->+Y, +X->+Z)"
     )
     assert DEFAULT_AXIS_MAPPING == expected_mapping
+    assert "crown facing up" in AXIS_MAPPINGS[DEFAULT_AXIS_MAPPING]["description"]
 
     # Build a small 100 Hz SensorLog-format CSV with distinct axis values
     n_rows = 20
@@ -331,4 +336,81 @@ def test_9_9_ui_fixed_watch_mounting_no_axis_selectbox():
     assert sidebar_selects["Trajectory Reconstruction:"] == "RtsKalman with ZUPT"
 
     captions = [c.value for c in at.sidebar.caption]
-    assert any("Watch mounting (fixed):" in c for c in captions)
+    assert any("Watch mounting (fixed):" in c and "crown (3 o'clock) up" in c for c in captions)
+    assert any("SensorLog watchOS" in c and ".zip" in c for c in captions)
+
+
+def test_9_10_watch_zip_parser_synthetic_fixture():
+    """Verify raw SensorLog watchOS zip parsing, units, sign, alignment, and gaitmap path."""
+    fixture_path = os.path.join(
+        os.path.dirname(__file__), "fixtures", "synthetic_watch_sensorlog.zip"
+    )
+    with open(fixture_path, "rb") as f:
+        zip_bytes = f.read()
+
+    device_df = parse_watch_zip_to_dataframe(zip_bytes)
+    expected_cols = [
+        "seconds_elapsed",
+        "acc_x",
+        "acc_y",
+        "acc_z",
+        "gyr_x",
+        "gyr_y",
+        "gyr_z",
+    ]
+    assert list(device_df.columns) == expected_cols
+    assert len(device_df) > 250
+
+    # Uniform 100 Hz grid starting at 0.0 s
+    assert np.isclose(device_df["seconds_elapsed"].iloc[0], 0.0)
+    assert np.allclose(np.diff(device_df["seconds_elapsed"]), 0.01, atol=1e-6)
+
+    # Accelerometer is negated and in m/s^2 (including >5G peak at +56.898 m/s^2)
+    assert np.isclose(device_df["acc_x"].iloc[0], 1.0 * G_TO_MPS2, atol=1e-4)
+    assert device_df["acc_x"].max() > 5.0 * G_TO_MPS2
+    assert np.allclose(device_df["acc_y"], 0.2 * G_TO_MPS2, atol=1e-4)
+    assert np.allclose(device_df["acc_z"], -0.3 * G_TO_MPS2, atol=1e-4)
+
+    # Gyroscope is NOT negated and converted rad/s -> deg/s
+    assert np.allclose(device_df["gyr_x"], 0.4 * RAD_TO_DEG, atol=1e-4)
+    assert np.allclose(device_df["gyr_y"], -0.5 * RAD_TO_DEG, atol=1e-4)
+    assert np.allclose(device_df["gyr_z"], 0.6 * RAD_TO_DEG, atol=1e-4)
+
+    # Flows through existing validation + generic parse_sensorlog_to_gaitmap path
+    is_valid, missing = validate_sensorlog_columns(device_df)
+    assert is_valid is True
+    assert missing == []
+
+    summary = compute_validation_summary(device_df)
+    assert summary["format"] == "sensor_logger"
+    assert np.isclose(summary["detected_rate_hz"], 100.0, atol=0.1)
+    assert summary["time_gaps_count"] == 0
+
+    gait_df, final_rate, meta = parse_sensorlog_to_gaitmap(
+        df=device_df,
+        sensor_name="left_sensor",
+        axis_mapping=DEFAULT_AXIS_MAPPING,
+        target_sampling_rate_hz=100.0,
+    )
+    assert np.isclose(final_rate, 100.0, atol=0.1)
+    assert "None (native uniform ~100 Hz)" in meta["resampling_used"]
+    assert meta["orientation_validated"] is True
+
+    # Fixed FSF mapping (+Y->+X, +Z->+Y, +X->+Z) without double-scaling acc
+    assert np.allclose(gait_df[("left_sensor", "acc_x")], 0.2 * G_TO_MPS2, atol=1e-4)
+    assert np.allclose(gait_df[("left_sensor", "acc_y")], -0.3 * G_TO_MPS2, atol=1e-4)
+    assert np.isclose(gait_df[("left_sensor", "acc_z")].iloc[0], 1.0 * G_TO_MPS2, atol=1e-4)
+    assert gait_df[("left_sensor", "acc_z")].max() > 5.0 * G_TO_MPS2
+    assert np.allclose(gait_df[("left_sensor", "gyr_x")], -0.5 * RAD_TO_DEG, atol=1e-4)
+    assert np.allclose(gait_df[("left_sensor", "gyr_y")], 0.6 * RAD_TO_DEG, atol=1e-4)
+    assert np.allclose(gait_df[("left_sensor", "gyr_z")], 0.4 * RAD_TO_DEG, atol=1e-4)
+
+    # Error handling: non-zip bytes and non-watchOS (e.g. iPhone) zip archive
+    with pytest.raises(ValueError, match="not a valid ZIP"):
+        parse_watch_zip_to_dataframe(b"not a zip")
+
+    iphone_buf = io.BytesIO()
+    with zipfile.ZipFile(iphone_buf, "w") as zf:
+        zf.writestr("Accelerometer.csv", "seconds_elapsed,x,y,z\n0.0,0,0,1\n")
+    with pytest.raises(ValueError, match="Missing required file"):
+        parse_watch_zip_to_dataframe(iphone_buf.getvalue())
