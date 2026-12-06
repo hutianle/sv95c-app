@@ -8,10 +8,12 @@ Context: MIT THINK proposal — ankle-worn Apple Watch measuring SV95C for home
 mobility monitoring in Duchenne muscular dystrophy (DMD).
 """
 
+import hashlib
 import json
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
+from pandas.util import hash_pandas_object
 import streamlit as st
 from gaitmap.example_data import get_healthy_example_imu_data
 
@@ -53,9 +55,20 @@ def load_example_data_cached() -> Tuple[pd.DataFrame, float]:
     return df, 204.8
 
 
-@st.cache_data
+def _hash_dataframe(df: pd.DataFrame) -> Tuple[Any, ...]:
+    """Compute an exact deterministic cache key for a DataFrame across all rows."""
+    row_hashes = hash_pandas_object(df, index=True).to_numpy().tobytes()
+    return (
+        df.shape,
+        tuple(df.columns),
+        tuple(str(dtype) for dtype in df.dtypes),
+        hashlib.blake2b(row_hashes, digest_size=16).digest(),
+    )
+
+
+@st.cache_data(hash_funcs={pd.DataFrame: _hash_dataframe})
 def run_pipeline_cached(
-    _data: pd.DataFrame,
+    data: pd.DataFrame,
     sampling_rate_hz: float,
     segmenter_type: str,
     trajectory_method_type: str,
@@ -65,7 +78,7 @@ def run_pipeline_cached(
 ) -> PipelineResult:
     """Cached pipeline execution keyed by parameters and data shape/values."""
     return run_pipeline(
-        data=_data,
+        data=data,
         sampling_rate_hz=sampling_rate_hz,
         segmenter_type=segmenter_type,
         trajectory_method_type=trajectory_method_type,
@@ -75,16 +88,16 @@ def run_pipeline_cached(
     )
 
 
-@st.cache_data
+@st.cache_data(hash_funcs={pd.DataFrame: _hash_dataframe})
 def run_comparison_cached(
-    _data: pd.DataFrame,
+    data: pd.DataFrame,
     sampling_rate_hz: float,
     sensor_side: str,
     dtw_max_cost: float = 4.0,
 ) -> Tuple[pd.DataFrame, Dict[str, Any], Dict[str, PipelineResult]]:
     """Cached execution of all four method configurations (A-D)."""
     return compare_all_methods(
-        data=_data,
+        data=data,
         sampling_rate_hz=sampling_rate_hz,
         sensor_side=sensor_side,
         dtw_max_cost=dtw_max_cost,
@@ -339,7 +352,7 @@ def main():
                 # Run immediately
                 traj_key = "RtsKalman"
                 result = run_pipeline_cached(
-                    _data=df_full,
+                    data=df_full,
                     sampling_rate_hz=orig_rate,
                     segmenter_type="BarthDtw",
                     trajectory_method_type=traj_key,
@@ -369,7 +382,7 @@ def main():
         traj_key = "RtsKalman" if "Kalman" in trajectory_choice else "ForwardBackwardIntegration"
         with st.spinner(f"Running gaitmap pipeline ({segmenter_choice} + {traj_key})..."):
             result = run_pipeline_cached(
-                _data=data,
+                data=data,
                 sampling_rate_hz=active_rate,
                 segmenter_type=segmenter_choice,
                 trajectory_method_type=traj_key,
@@ -383,7 +396,7 @@ def main():
     if compare_clicked:
         with st.spinner("Running all 4 method configurations (Methods A, B, C, D)..."):
             comp_df, spread_metrics, method_results = run_comparison_cached(
-                _data=data,
+                data=data,
                 sampling_rate_hz=active_rate,
                 sensor_side=sensor_side,
                 dtw_max_cost=dtw_threshold,

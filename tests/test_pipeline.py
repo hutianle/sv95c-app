@@ -414,3 +414,50 @@ def test_9_10_watch_zip_parser_synthetic_fixture():
         zf.writestr("Accelerometer.csv", "seconds_elapsed,x,y,z\n0.0,0,0,1\n")
     with pytest.raises(ValueError, match="Missing required file"):
         parse_watch_zip_to_dataframe(iphone_buf.getvalue())
+
+
+def test_9_11_cached_pipeline_and_comparison_distinguish_datasets(example_data):
+    """Regression test: cached pipeline/comparison functions key on data values, not just settings."""
+    import app
+
+    app.run_pipeline_cached.clear()
+    app.run_comparison_cached.clear()
+
+    # Same shape and column names, different IMU values (left vs right foot)
+    df_a = example_data[["left_sensor"]]
+    df_b = example_data[["right_sensor"]].rename(columns={"right_sensor": "left_sensor"})
+    assert df_a.shape == df_b.shape
+    assert list(df_a.columns) == list(df_b.columns)
+
+    common_kwargs = dict(
+        sampling_rate_hz=204.8,
+        segmenter_type="BarthDtw",
+        trajectory_method_type="RtsKalman",
+        sensor_side="left",
+        method_name="Method A",
+        dtw_max_cost=4.0,
+    )
+
+    res_a = app.run_pipeline_cached(data=df_a, **common_kwargs)
+    res_b = app.run_pipeline_cached(data=df_b, **common_kwargs)
+
+    assert res_a is not res_b
+    assert not np.isclose(res_a.pooled_stats["sv95c"], res_b.pooled_stats["sv95c"], atol=1e-3)
+    assert not res_a.per_stride_df["gait_velocity_mps"].equals(
+        res_b.per_stride_df["gait_velocity_mps"]
+    )
+
+    # Verify comparison cache also distinguishes datasets with identical settings
+    comp_a_df, _, comp_a_res = app.run_comparison_cached(
+        data=df_a, sampling_rate_hz=204.8, sensor_side="left", dtw_max_cost=4.0
+    )
+    comp_b_df, _, comp_b_res = app.run_comparison_cached(
+        data=df_b, sampling_rate_hz=204.8, sensor_side="left", dtw_max_cost=4.0
+    )
+
+    assert comp_a_df is not comp_b_df
+    assert not np.isclose(
+        comp_a_res["A"].pooled_stats["sv95c"],
+        comp_b_res["A"].pooled_stats["sv95c"],
+        atol=1e-3,
+    )
