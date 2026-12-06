@@ -138,7 +138,7 @@ def main():
             help="Use gaitmap's verified 204.8 Hz healthy adult dataset or upload an Apple Watch SensorLog CSV or watchOS zip."
         )
 
-        sensor_side = "right"
+        sensor_side = "left"
         selected_sensor_label = "both"
 
         if data_source == "Try Example Data":
@@ -188,7 +188,7 @@ def main():
 
             ankle_side = st.selectbox(
                 "Ankle Attachment Side:",
-                options=["Right Ankle (Default)", "Left Ankle"],
+                options=["Left Ankle (Default)", "Right Ankle"],
                 index=0,
                 help="Select which ankle wore the Apple Watch strap."
             )

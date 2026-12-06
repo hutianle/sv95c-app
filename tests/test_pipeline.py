@@ -293,10 +293,10 @@ def test_9_8_fixed_axis_mapping_upload_path():
     assert summary["format"] == "sensorlog"
     assert summary["row_count"] == n_rows
 
-    # Match app.py upload call: sensor_side defaults to right -> right_sensor, 100 Hz target
+    # Match app.py upload call: sensor_side defaults to left -> left_sensor, 100 Hz target
     gait_df, final_rate, meta = parse_sensorlog_to_gaitmap(
         df=raw_csv_df,
-        sensor_name="right_sensor",
+        sensor_name="left_sensor",
         axis_mapping=DEFAULT_AXIS_MAPPING,
         target_sampling_rate_hz=100.0,
     )
@@ -306,12 +306,12 @@ def test_9_8_fixed_axis_mapping_upload_path():
     assert meta["orientation_validated"] is True
 
     # +Y->+X, +Z->+Y, +X->+Z and G -> m/s^2 (* 9.81)
-    assert np.allclose(gait_df[("right_sensor", "acc_x")], 2.0 * G_TO_MPS2)
-    assert np.allclose(gait_df[("right_sensor", "acc_y")], 3.0 * G_TO_MPS2)
-    assert np.allclose(gait_df[("right_sensor", "acc_z")], 1.0 * G_TO_MPS2)
-    assert np.allclose(gait_df[("right_sensor", "gyr_x")], 0.5)
-    assert np.allclose(gait_df[("right_sensor", "gyr_y")], 0.6)
-    assert np.allclose(gait_df[("right_sensor", "gyr_z")], 0.4)
+    assert np.allclose(gait_df[("left_sensor", "acc_x")], 2.0 * G_TO_MPS2)
+    assert np.allclose(gait_df[("left_sensor", "acc_y")], 3.0 * G_TO_MPS2)
+    assert np.allclose(gait_df[("left_sensor", "acc_z")], 1.0 * G_TO_MPS2)
+    assert np.allclose(gait_df[("left_sensor", "gyr_x")], 0.5)
+    assert np.allclose(gait_df[("left_sensor", "gyr_y")], 0.6)
+    assert np.allclose(gait_df[("left_sensor", "gyr_z")], 0.4)
 
 
 def test_9_9_ui_fixed_watch_mounting_no_axis_selectbox():
@@ -331,7 +331,7 @@ def test_9_9_ui_fixed_watch_mounting_no_axis_selectbox():
     assert all("Watch Axis Alignment" not in label for label in all_select_labels)
 
     sidebar_selects = {sb.label: sb.value for sb in at.sidebar.selectbox}
-    assert sidebar_selects["Ankle Attachment Side:"] == "Right Ankle (Default)"
+    assert sidebar_selects["Ankle Attachment Side:"] == "Left Ankle (Default)"
     assert sidebar_selects["Stride Segmentation:"] == "BarthDtw"
     assert sidebar_selects["Trajectory Reconstruction:"] == "RtsKalman with ZUPT"
 
