@@ -1,10 +1,52 @@
 """Visualization components for IMU signals and stride analysis."""
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
+from plotly.subplots import make_subplots
+
+
+_GYRO_CHANNELS: List[Tuple[str, str]] = [
+    ("gyr_z", "#2ca02c"),
+    ("gyr_y", "#1f77b4"),
+    ("gyr_x", "#ff7f0e"),
+]
+_ACCEL_CHANNELS: List[Tuple[str, str]] = [
+    ("acc_x", "#d62728"),
+    ("acc_y", "#9467bd"),
+    ("acc_z", "#17becf"),
+]
+
+
+def _add_imu_traces(
+    fig: go.Figure,
+    sub_df: pd.DataFrame,
+    time_s: np.ndarray,
+    channels: List[Tuple[str, str]],
+    label_prefix: str,
+    unit: str,
+    hover_label: str,
+    row: Optional[int] = None,
+) -> None:
+    """Add available IMU channel traces for a single sensor modality."""
+    trace_kwargs = {"row": row, "col": 1} if row is not None else {}
+    for col_name, color in channels:
+        if col_name in sub_df.columns:
+            fig.add_trace(
+                go.Scatter(
+                    x=time_s,
+                    y=sub_df[col_name],
+                    name=f"{label_prefix} {col_name} ({unit})",
+                    line=dict(width=1.5, color=color),
+                    opacity=0.85,
+                    hovertemplate=(
+                        f"Time: %{{x:.2f}} s<br>{hover_label}: %{{y:.2f}} {unit}<extra></extra>"
+                    ),
+                ),
+                **trace_kwargs,
+            )
 
 
 def plot_velocity_histogram(
@@ -85,7 +127,13 @@ def plot_raw_imu_with_strides(
     max_duration_s: float = 30.0,
     title: str = "Raw IMU Signals with Detected Stride Boundaries"
 ) -> go.Figure:
-    """Plot gyroscope and accelerometer signals with shaded stride intervals.
+    """Plot gyroscope and accelerometer signals in stacked subplots with shaded stride intervals.
+
+    When accelerometer columns (``acc_x``, ``acc_y``, ``acc_z``) are present, builds a
+    two-panel figure with a shared time axis: gyroscope angular velocity (rad/s) on row 1
+    and accelerometer linear acceleration (m/s^2) on row 2, with stride boundaries shaded
+    across both panels. Falls back to a single-panel gyroscope figure when no
+    accelerometer columns are available.
 
     Parameters
     ----------
@@ -105,10 +153,9 @@ def plot_raw_imu_with_strides(
     Returns
     -------
     go.Figure
-        Interactive Plotly figure with signal traces and shaded stride spans.
+        Interactive Plotly figure with stacked gyro/accel subplots (or single-panel
+        gyro fallback) and shaded stride spans.
     """
-    fig = go.Figure()
-
     # Determine sensor columns
     if isinstance(imu_data.columns, pd.MultiIndex):
         sensors = list(imu_data.columns.levels[0])
@@ -124,19 +171,37 @@ def plot_raw_imu_with_strides(
     sub_df = sensor_df.iloc[:display_samples]
     time_s = np.arange(display_samples) / sampling_rate_hz
 
-    # Plot primary gyroscope axis (gyr_z or gyr_ml/gyr_y)
-    for gyr_col, color in [("gyr_z", "#2ca02c"), ("gyr_y", "#1f77b4"), ("gyr_x", "#ff7f0e")]:
-        if gyr_col in sub_df.columns:
-            fig.add_trace(
-                go.Scatter(
-                    x=time_s,
-                    y=sub_df[gyr_col],
-                    name=f"Gyro {gyr_col} (rad/s)",
-                    line=dict(width=1.5, color=color),
-                    opacity=0.85,
-                    hovertemplate="Time: %{x:.2f} s<br>Rate: %{y:.2f} rad/s<extra></extra>"
-                )
-            )
+    has_acc = any(acc_col in sub_df.columns for acc_col, _ in _ACCEL_CHANNELS)
+    fig = (
+        make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08)
+        if has_acc
+        else go.Figure()
+    )
+
+    # Plot gyroscope axes (row 1 when two-panel, or single panel fallback)
+    _add_imu_traces(
+        fig=fig,
+        sub_df=sub_df,
+        time_s=time_s,
+        channels=_GYRO_CHANNELS,
+        label_prefix="Gyro",
+        unit="rad/s",
+        hover_label="Rate",
+        row=1 if has_acc else None,
+    )
+
+    # Plot accelerometer axes on row 2 when present
+    if has_acc:
+        _add_imu_traces(
+            fig=fig,
+            sub_df=sub_df,
+            time_s=time_s,
+            channels=_ACCEL_CHANNELS,
+            label_prefix="Acc",
+            unit="m/s^2",
+            hover_label="Accel",
+            row=2,
+        )
 
     # Add shaded rectangular spans for detected strides within the displayed window
     filtered_strides = stride_df[
@@ -147,9 +212,7 @@ def plot_raw_imu_with_strides(
         s_start = row["start_time_s"]
         s_end = min(row["end_time_s"], max_duration_s)
         vel_text = f"{row['gait_velocity_mps']:.2f} m/s" if pd.notna(row.get("gait_velocity_mps")) else "N/A"
-
-        # Add vertical span for stride
-        fig.add_vrect(
+        vrect_kwargs = dict(
             x0=s_start,
             x1=s_end,
             fillcolor="#aec7e8",
@@ -157,20 +220,42 @@ def plot_raw_imu_with_strides(
             layer="below",
             line_width=1,
             line_color="#1f77b4",
+        )
+        annotation_kwargs = dict(
             annotation_text=f"S{row.get('s_id', idx)} ({vel_text})",
             annotation_position="top left",
-            annotation_font=dict(size=10, color="#1f77b4")
+            annotation_font=dict(size=10, color="#1f77b4"),
         )
 
+        if has_acc:
+            fig.add_vrect(**vrect_kwargs, **annotation_kwargs, row=1, col=1)
+            fig.add_vrect(**vrect_kwargs, row=2, col=1)
+        else:
+            fig.add_vrect(**vrect_kwargs, **annotation_kwargs)
+
     subtitle = f"Showing first {min(max_duration_s, total_time_s):.1f}s of {total_time_s:.1f}s total (Sensor: {chosen_sensor})"
-    fig.update_layout(
+    layout_kwargs = dict(
         title=dict(text=f"{title}<br><sup>{subtitle}</sup>", font=dict(size=16)),
-        xaxis_title="Time (seconds)",
-        yaxis_title="Angular Velocity (rad/s)",
         template="plotly_white",
-        height=400,
-        margin=dict(l=40, r=40, t=60, b=40),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
     )
+
+    if has_acc:
+        fig.update_yaxes(title_text="Angular Velocity (rad/s)", row=1, col=1)
+        fig.update_yaxes(title_text="Acceleration (m/s^2)", row=2, col=1)
+        fig.update_xaxes(title_text="Time (seconds)", row=2, col=1)
+        fig.update_layout(
+            **layout_kwargs,
+            height=650,
+            margin=dict(l=40, r=40, t=80, b=40),
+        )
+    else:
+        fig.update_layout(
+            **layout_kwargs,
+            xaxis_title="Time (seconds)",
+            yaxis_title="Angular Velocity (rad/s)",
+            height=400,
+            margin=dict(l=40, r=40, t=60, b=40),
+        )
 
     return fig
